@@ -1,0 +1,96 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ChatApp</title>
+  <link rel="stylesheet" href="style.css" />
+  <script src="https://cdn.socket.io/4.7.5/socket.io.min.js"></script>
+</head>
+<body>
+  <div class="chat-layout">
+    
+    <!-- LEFT PANEL (Rooms & Users) -->
+    <div class="left-panel">
+      <!-- Header -->
+      <div class="panel-header">
+        <div class="app-title">Chat<span>App</span></div>
+        <button class="btn-logout" onclick="logout()">Logout</button>
+      </div>
+      
+      <!-- Current User Badge -->
+      <div class="current-user-badge" id="current-user">
+        <div class="avatar" id="my-avatar">?</div>
+        <div class="user-info">
+          <div class="name" id="my-name">Loading...</div>
+          <div class="status">Online</div>
+        </div>
+      </div>
+
+      <!-- Tabs -->
+      <div class="panel-tabs">
+        <button class="panel-tab" id="tab-rooms" onclick="switchSidebarTab('rooms')">Chatrooms</button>
+        <button class="panel-tab active" id="tab-users" onclick="switchSidebarTab('users')">All Users</button>
+      </div>
+
+      <!-- Lists -->
+      <div class="panel-content">
+        <!-- Room List -->
+        <div id="list-rooms" style="display: none;">
+          <div class="empty-list" id="rooms-loading">Loading rooms...</div>
+        </div>
+        
+        <!-- User List -->
+        <div id="list-users" style="display: block;">
+          <div class="empty-list" id="users-loading">Loading users...</div>
+        </div>
+      </div>
+    </div>
+
+    <!-- MAIN CHAT AREA -->
+    <div class="chat-area">
+      <!-- Welcome Screen (Visible initially) -->
+      <div class="welcome-screen" id="welcome-screen">
+        <div class="icon">👋</div>
+        <h2>Welcome to ChatApp!</h2>
+        <p>Select a chatroom from the left panel to start messaging.</p>
+      </div>
+
+      <!-- Actual Chat (Hidden initially) -->
+      <div id="active-chat" style="display: none; height: 100%; flex-direction: column;">
+        <!-- Chat Header -->
+        <div class="chat-header">
+          <div class="room-icon-lg" id="chat-header-icon">#</div>
+          <div class="room-info">
+            <div class="room-name" id="chat-header-name">Room Name</div>
+            <div class="room-sub" id="chat-header-desc">Room description</div>
+          </div>
+        </div>
+
+        <!-- Search Bar -->
+        <div class="search-bar">
+          <input type="text" id="search-input" placeholder="Search messages in this room..." onkeyup="handleSearch(event)" />
+          <button class="btn-icon" onclick="executeSearch()">🔍</button>
+          <button class="btn-icon" onclick="clearSearch()" title="Clear Search">✖</button>
+        </div>
+        
+        <div class="search-result-count" id="search-results-info"></div>
+
+        <!-- Messages Container -->
+        <div class="messages-container" id="messages-container">
+          <!-- Messages injected via JS -->
+        </div>
+
+        <!-- Input Area -->
+        <form class="input-bar" id="form-message" onsubmit="sendMessage(event)">
+          <input type="text" id="message-input" placeholder="Type a message..." autocomplete="off" />
+          <button class="btn-send" type="submit">➤</button>
+        </form>
+      </div>
+
+    </div>
+  </div>
+
+  <script src="chat.js"></script>
+</body>
+</html>
