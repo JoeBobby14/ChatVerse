@@ -4,6 +4,20 @@ let currentUser = null;
 let currentRoomId = null;
 let isSearching = false;
 
+// Notification state tracking
+let unreadCounts = {}; // {room_id: count}
+let onlineUsers = new Set(); // Set of online user IDs
+let typingUsers = {}; // {room_id: Set of typing user IDs}
+let typingTimeout = null;
+let isCurrentlyTyping = false;
+
+// Live message updates tracking
+let messagePollingInterval = null;
+let lastMessageTimestamp = null; // Track latest message time
+let hasNewMessages = false;
+let newMessagesCount = 0;
+let autoScrollEnabled = true; // Auto-scroll to new messages
+
 // ─── INITIALIZATION ──────────────────────────────────────────────────────────
 
 window.onload = () => {
@@ -20,6 +34,11 @@ window.onload = () => {
   avatar.textContent = currentUser.username.charAt(0).toUpperCase();
   avatar.style.backgroundColor = currentUser.avatar_color;
 
+  // Request browser notification permission
+  if ("Notification" in window && Notification.permission === "default") {
+    Notification.requestPermission();
+  }
+
   // Initialize Socket.io
   socket = io();
 
@@ -35,8 +54,56 @@ window.onload = () => {
 
   socket.on("receive_message", (msg) => {
     if (msg.room_id == currentRoomId && !isSearching) {
-      appendMessage(msg);
-      scrollToBottom();
+      // Check if message already exists (avoid duplicates from polling)
+      const container = document.getElementById("messages-container");
+      const existingMsg = container.querySelector(`[data-message-id="${msg.id}"]`);
+      if (!existingMsg) {
+        appendMessage(msg);
+        
+        // Check if we're at the bottom of the chat
+        const isAtBottom = container.scrollHeight - container.scrollTop - container.clientHeight < 100;
+        if (isAtBottom) {
+          scrollToBottom();
+        } else {
+          // Show new messages button if not at bottom
+          newMessagesCount++;
+          showNewMessagesButton();
+        }
+      }
+      playNotificationSound();
+    } else {
+      // Increment unread count if not in current room
+      if (!unreadCounts[msg.room_id]) unreadCounts[msg.room_id] = 0;
+      unreadCounts[msg.room_id]++;
+      updateRoomBadge(msg.room_id);
+      
+      // Show browser notification
+      const user = currentUser;
+      showBrowserNotification(`New message from ${msg.username}`, msg.content);
+    }
+    playNotificationSound();
+  });
+
+  socket.on("user_status_update", (data) => {
+    onlineUsers = new Set(data.online_users);
+    updateOnlineStatus();
+  });
+
+  socket.on("user_typing", (data) => {
+    if (data.room_id != currentRoomId) return;
+    
+    if (!typingUsers[currentRoomId]) {
+      typingUsers[currentRoomId] = new Set();
+    }
+    
+    if (data.is_typing && data.user_id !== currentUser.id) {
+      typingUsers[currentRoomId].add(data.user_id);
+      displayTypingIndicator(data.username);
+    } else {
+      typingUsers[currentRoomId].delete(data.user_id);
+      if (typingUsers[currentRoomId].size === 0) {
+        hideTypingIndicator();
+      }
     }
   });
 
@@ -45,8 +112,129 @@ window.onload = () => {
 };
 
 function logout() {
+  stopMessagePolling();
   localStorage.removeItem("user");
   window.location.href = "/";
+}
+
+// ─── NOTIFICATION FUNCTIONS ──────────────────────────────────────────────────
+
+function showToastNotification(message, type = "info") {
+  const container = document.getElementById("notification-toast-container");
+  const toast = document.createElement("div");
+  toast.className = `notification-toast ${type}`;
+  toast.innerHTML = `
+    <span class="toast-icon">${getToastIcon(type)}</span>
+    <span class="toast-message">${message}</span>
+    <button class="toast-close" onclick="this.parentElement.remove()">✕</button>
+  `;
+  container.appendChild(toast);
+  
+  // Auto-remove after 5 seconds
+  setTimeout(() => {
+    if (toast.parentElement) toast.remove();
+  }, 5000);
+}
+
+function getToastIcon(type) {
+  switch(type) {
+    case "success": return "✓";
+    case "error": return "✕";
+    case "warning": return "⚠";
+    case "info":
+    default: return "ℹ";
+  }
+}
+
+function showBrowserNotification(title, message) {
+  if ("Notification" in window && Notification.permission === "granted") {
+    new Notification(title, {
+      body: message,
+      icon: "data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><circle cx='50' cy='50' r='45' fill='%234a90e2'/><text x='50' y='60' text-anchor='middle' font-size='60' fill='white' font-weight='bold'>C</text></svg>"
+    });
+  }
+}
+
+function playNotificationSound() {
+  // Create a simple beep using Web Audio API
+  try {
+    const audioContext = new (window.AudioContext || window.webkitAudioContext)();
+    const oscillator = audioContext.createOscillator();
+    const gainNode = audioContext.createGain();
+    
+    oscillator.connect(gainNode);
+    gainNode.connect(audioContext.destination);
+    
+    oscillator.frequency.value = 800; // Frequency in Hz
+    oscillator.type = "sine";
+    
+    gainNode.gain.setValueAtTime(0.3, audioContext.currentTime);
+    gainNode.gain.exponentialRampToValueAtTime(0.01, audioContext.currentTime + 0.2);
+    
+    oscillator.start(audioContext.currentTime);
+    oscillator.stop(audioContext.currentTime + 0.2);
+  } catch (e) {
+    console.log("Notification sound not available");
+  }
+}
+
+function updateRoomBadge(roomId) {
+  const roomEl = document.getElementById(`room-${roomId}`);
+  if (!roomEl) return;
+  
+  const count = unreadCounts[roomId] || 0;
+  let badge = roomEl.querySelector(".unread-badge");
+  
+  if (count > 0) {
+    if (!badge) {
+      badge = document.createElement("span");
+      badge.className = "unread-badge";
+      roomEl.appendChild(badge);
+    }
+    badge.textContent = count > 99 ? "99+" : count;
+  } else if (badge) {
+    badge.remove();
+  }
+}
+
+function clearUnreadCount(roomId) {
+  unreadCounts[roomId] = 0;
+  const roomEl = document.getElementById(`room-${roomId}`);
+  if (roomEl) {
+    const badge = roomEl.querySelector(".unread-badge");
+    if (badge) badge.remove();
+  }
+}
+
+function displayTypingIndicator(username) {
+  const indicator = document.getElementById("typing-indicator");
+  const userNameEl = document.getElementById("typing-user-name");
+  
+  userNameEl.textContent = username;
+  indicator.style.display = "flex";
+  
+  // Clear previous timeout
+  if (typingTimeout) clearTimeout(typingTimeout);
+  
+  // Auto-hide after 3 seconds if no update
+  typingTimeout = setTimeout(() => {
+    hideTypingIndicator();
+  }, 3000);
+}
+
+function hideTypingIndicator() {
+  const indicator = document.getElementById("typing-indicator");
+  indicator.style.display = "none";
+  if (typingTimeout) {
+    clearTimeout(typingTimeout);
+    typingTimeout = null;
+  }
+}
+
+function updateOnlineStatus() {
+  const isOnline = onlineUsers.has(currentUser.id);
+  const statusEl = document.getElementById("online-status");
+  statusEl.innerHTML = isOnline ? "🟢 Online" : "🔴 Offline";
 }
 
 // ─── SIDEBAR TAB SWITCHING ───────────────────────────────────────────────────
@@ -91,6 +279,11 @@ async function loadRooms() {
         </div>
       `;
       container.appendChild(el);
+      
+      // Add unread badge if exists
+      if (unreadCounts[room.id]) {
+        updateRoomBadge(room.id);
+      }
     });
   } catch (err) {
     console.error("Failed to load rooms", err);
@@ -117,10 +310,11 @@ async function loadUsers() {
       el.onclick = () => openDirectMessage(user);
       
       const initial = user.username.charAt(0).toUpperCase();
+      const onlineStatus = onlineUsers.has(user.id) ? "🟢" : "🔴";
       el.innerHTML = `
         <div class="avatar" style="background-color: ${user.avatar_color}">${initial}</div>
         <div class="item-info">
-          <div class="item-name">${user.username}</div>
+          <div class="item-name">${user.username} <span class="online-dot">${onlineStatus}</span></div>
           <div class="item-desc">Joined ${user.created_at.split(' ')[0]}</div>
         </div>
       `;
@@ -160,12 +354,15 @@ async function joinRoom(room) {
     console.log("Joining room:", room);
     // Leave previous room if any
     if (currentRoomId) {
-      socket.emit("leave_room", { room_id: currentRoomId, username: currentUser.username });
+      stopMessagePolling();
+      socket.emit("leave_room", { room_id: currentRoomId, username: currentUser.username, user_id: currentUser.id });
       const prevEl = document.getElementById(`room-${currentRoomId}`);
       if (prevEl) prevEl.classList.remove("active");
     }
 
     currentRoomId = room.id;
+    clearUnreadCount(currentRoomId);
+    
     const currentEl = document.getElementById(`room-${room.id}`);
     if (currentEl) currentEl.classList.add("active");
     
@@ -179,12 +376,19 @@ async function joinRoom(room) {
     
     // Reset Search
     clearSearch();
+    hideTypingIndicator();
     
     // Join new room
-    socket.emit("join_room", { room_id: currentRoomId, username: currentUser.username });
+    socket.emit("join_room", { room_id: currentRoomId, username: currentUser.username, user_id: currentUser.id });
     
     // Fetch old messages
     await fetchMessages();
+    
+    // Start live message polling for this room
+    startMessagePolling();
+    
+    // Focus on message input
+    document.getElementById("message-input").focus();
   } catch (e) {
     console.error("Error in joinRoom:", e);
     alert("Error joining room: " + e.message);
@@ -196,9 +400,109 @@ async function fetchMessages() {
     const res = await fetch(`${API}/rooms/${currentRoomId}/messages`);
     const messages = await res.json();
     renderMessages(messages);
+    
+    // Track latest message timestamp for polling
+    if (messages.length > 0) {
+      lastMessageTimestamp = messages[messages.length - 1].sent_at;
+    }
+    
+    // Reset new messages indicator
+    hasNewMessages = false;
+    newMessagesCount = 0;
+    hideNewMessagesButton();
   } catch (err) {
     console.error("Failed to fetch messages", err);
   }
+}
+
+// ─── LIVE MESSAGE POLLING ────────────────────────────────────────────────────
+
+function startMessagePolling() {
+  // Stop any existing polling
+  if (messagePollingInterval) {
+    clearInterval(messagePollingInterval);
+  }
+  
+  // Poll for new messages every 1.5 seconds
+  messagePollingInterval = setInterval(async () => {
+    if (!currentRoomId) return;
+    
+    try {
+      const res = await fetch(`${API}/rooms/${currentRoomId}/messages?limit=50`);
+      const messages = await res.json();
+      
+      if (messages.length === 0) return;
+      
+      // Check if there are newer messages
+      const latestMessage = messages[messages.length - 1];
+      
+      if (lastMessageTimestamp && latestMessage.sent_at > lastMessageTimestamp) {
+        // New messages arrived
+        const container = document.getElementById("messages-container");
+        const isAtBottom = container.scrollHeight - container.scrollTop - container.clientHeight < 100;
+        
+        // Add only new messages
+        messages.forEach(msg => {
+          if (!msg.sent_at || msg.sent_at <= lastMessageTimestamp) return;
+          
+          // Check if message already exists (to avoid duplicates)
+          const existingMsg = container.querySelector(`[data-message-id="${msg.id}"]`);
+          if (existingMsg) return;
+          
+          appendMessage(msg);
+        });
+        
+        lastMessageTimestamp = latestMessage.sent_at;
+        
+        // Show "new messages" button if not at bottom
+        if (!isAtBottom && !isSearching) {
+          newMessagesCount++;
+          showNewMessagesButton();
+          playNotificationSound();
+        } else if (isAtBottom) {
+          scrollToBottom();
+        }
+      }
+    } catch (err) {
+      console.error("Failed to poll messages", err);
+    }
+  }, 1500);
+}
+
+function stopMessagePolling() {
+  if (messagePollingInterval) {
+    clearInterval(messagePollingInterval);
+    messagePollingInterval = null;
+  }
+}
+
+function showNewMessagesButton() {
+  let button = document.getElementById("new-messages-btn");
+  if (!button) {
+    const chatArea = document.getElementById("active-chat");
+    button = document.createElement("button");
+    button.id = "new-messages-btn";
+    button.className = "new-messages-button";
+    button.innerHTML = `📬 ${newMessagesCount} new message${newMessagesCount > 1 ? 's' : ''}`;
+    button.onclick = scrollToNewMessages;
+    chatArea.appendChild(button);
+  } else {
+    button.innerHTML = `📬 ${newMessagesCount} new message${newMessagesCount > 1 ? 's' : ''}`;
+    button.style.display = "block";
+  }
+}
+
+function hideNewMessagesButton() {
+  const button = document.getElementById("new-messages-btn");
+  if (button) {
+    button.style.display = "none";
+  }
+}
+
+function scrollToNewMessages() {
+  scrollToBottom();
+  hideNewMessagesButton();
+  newMessagesCount = 0;
 }
 
 // ─── RENDERING MESSAGES ──────────────────────────────────────────────────────
@@ -244,6 +548,7 @@ function appendMessage(msg, highlightQuery = "") {
   
   const el = document.createElement("div");
   el.className = `message ${isOwn ? "own" : "other"} ${highlightQuery ? "highlighted" : ""}`;
+  el.setAttribute("data-message-id", msg.id); // Track message by ID
   
   const initial = msg.username.charAt(0).toUpperCase();
   const timeStr = msg.sent_at.substring(11, 16); // Only HH:MM
@@ -297,7 +602,44 @@ function sendMessage(e) {
   
   input.value = "";
   input.focus();
+  isCurrentlyTyping = false;
+  
+  // Notify that user stopped typing
+  socket.emit("user_typing", {
+    room_id: currentRoomId,
+    user_id: currentUser.id,
+    username: currentUser.username,
+    is_typing: false
+  });
 }
+
+// Add typing indicator on message input
+document.addEventListener("DOMContentLoaded", () => {
+  const messageInput = document.getElementById("message-input");
+  if (messageInput) {
+    messageInput.addEventListener("input", () => {
+      const content = messageInput.value.trim();
+      
+      if (content.length > 0 && !isCurrentlyTyping) {
+        isCurrentlyTyping = true;
+        socket.emit("user_typing", {
+          room_id: currentRoomId,
+          user_id: currentUser.id,
+          username: currentUser.username,
+          is_typing: true
+        });
+      } else if (content.length === 0 && isCurrentlyTyping) {
+        isCurrentlyTyping = false;
+        socket.emit("user_typing", {
+          room_id: currentRoomId,
+          user_id: currentUser.id,
+          username: currentUser.username,
+          is_typing: false
+        });
+      }
+    });
+  }
+});
 
 // ─── SEARCH ──────────────────────────────────────────────────────────────────
 

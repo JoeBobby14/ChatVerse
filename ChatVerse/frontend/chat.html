@@ -10,6 +10,9 @@
 <body>
   <div class="chat-layout">
     
+    <!-- NOTIFICATIONS TOAST CONTAINER -->
+    <div id="notification-toast-container" class="notification-toast-container"></div>
+    
     <!-- LEFT PANEL (Rooms & Users) -->
     <div class="left-panel">
       <!-- Header -->
@@ -23,7 +26,7 @@
         <div class="avatar" id="my-avatar">?</div>
         <div class="user-info">
           <div class="name" id="my-name">Loading...</div>
-          <div class="status">Online</div>
+          <div class="status online-indicator" id="online-status">🟢 Online</div>
         </div>
       </div>
 
@@ -79,6 +82,14 @@
         <!-- Messages Container -->
         <div class="messages-container" id="messages-container">
           <!-- Messages injected via JS -->
+        </div>
+
+        <!-- Typing Indicator -->
+        <div class="typing-indicator" id="typing-indicator" style="display: none; padding: 8px 16px;">
+          <span class="typing-dot"></span>
+          <span class="typing-dot"></span>
+          <span class="typing-dot"></span>
+          <span id="typing-user-name"></span> is typing...
         </div>
 
         <!-- Input Area -->

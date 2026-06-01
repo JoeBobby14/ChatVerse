@@ -15,6 +15,9 @@ socketio = SocketIO(app, cors_allowed_origins="*", async_mode="threading")
 # Initialize SQLite Database
 models.init_db()
 
+# Track online users: {user_id: {"username": "", "rooms": []}}
+online_users = {}
+
 
 # ─── SERVE FRONTEND ───────────────────────────────────────────────────────────
 
@@ -108,8 +111,21 @@ def get_dm_room():
 @socketio.on("join_room")
 def handle_join(data):
     room_id = str(data.get("room_id"))
+    user_id = data.get("user_id")
     username = data.get("username")
     join_room(room_id)
+    
+    # Track online user
+    if user_id not in online_users:
+        online_users[user_id] = {"username": username, "rooms": []}
+    if room_id not in online_users[user_id]["rooms"]:
+        online_users[user_id]["rooms"].append(room_id)
+    
+    # Broadcast user status update
+    emit("user_status_update", {
+        "online_users": get_online_users_list()
+    }, broadcast=True)
+    
     emit("system_message", {
         "text": f"{username} joined the room",
         "room_id": room_id
@@ -119,8 +135,20 @@ def handle_join(data):
 @socketio.on("leave_room")
 def handle_leave(data):
     room_id = str(data.get("room_id"))
+    user_id = data.get("user_id")
     username = data.get("username")
     leave_room(room_id)
+    
+    # Update user tracking
+    if user_id in online_users and room_id in online_users[user_id]["rooms"]:
+        online_users[user_id]["rooms"].remove(room_id)
+        if not online_users[user_id]["rooms"]:
+            del online_users[user_id]
+    
+    # Broadcast user status update
+    emit("user_status_update", {
+        "online_users": get_online_users_list()
+    }, broadcast=True)
 
 
 @socketio.on("send_message")
@@ -137,9 +165,37 @@ def handle_message(data):
         print(f"DEBUG: Saved message: {message}")
         if message:
             emit("receive_message", message, to=str(room_id))
+            # Clear typing indicator
+            emit("user_typing", {
+                "user_id": user_id,
+                "is_typing": False,
+                "room_id": room_id
+            }, to=str(room_id))
             print("DEBUG: Emitted receive_message")
     except Exception as e:
         print(f"DEBUG: Error saving message: {e}")
+
+
+@socketio.on("user_typing")
+def handle_typing(data):
+    room_id = str(data.get("room_id"))
+    user_id = data.get("user_id")
+    username = data.get("username")
+    is_typing = data.get("is_typing", False)
+    
+    emit("user_typing", {
+        "user_id": user_id,
+        "username": username,
+        "is_typing": is_typing,
+        "room_id": room_id
+    }, to=room_id, skip_sid=True)  # Don't send back to sender
+
+
+# ─── HELPER FUNCTIONS ─────────────────────────────────────────────────────────
+
+def get_online_users_list():
+    """Return list of all currently online users"""
+    return list(online_users.keys())
 
 
 if __name__ == "__main__":
